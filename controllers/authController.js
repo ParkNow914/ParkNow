@@ -209,37 +209,44 @@ const refreshToken = async (req, res, next) => {
     }
 };
 
-const logout = async (req, res, _next) => {
-    const requestRefreshToken = req.cookies?.refreshToken;
-    let userId = null; let adminId = null; let accountType = null;
+/**
+ * Encerra a sessão dona deste refresh token. Só age se a assinatura for
+ * válida (expirado é aceito, para permitir logout de sessão vencida) E se o
+ * token for o da sessão ATUAL, conferido pelo hash salvo no banco. Assim nem
+ * um token forjado (antes bastava jwt.decode) nem um token antigo/roubado
+ * derrubam a sessão de ninguém.
+ * @returns {Promise<{tipo: string, id: number}|null>}
+ */
+async function encerrarSessaoDoRefreshToken(token) {
+    let decoded;
     try {
-        if (requestRefreshToken) {
-            // Só age sobre token com ASSINATURA válida (expirado é aceito para
-            // permitir logout de sessão vencida). Antes usava jwt.decode como
-            // fallback: um token forjado sem assinatura derrubava a sessão de
-            // qualquer conta.
-            let decoded = null;
-            try {
-                decoded = jwt.verify(requestRefreshToken, config.jwt.refreshSecret, {
-                    algorithms: ['HS256'],
-                    ignoreExpiration: true,
-                });
-                if (decoded.tokenType !== 'refresh') decoded = null;
-            } catch (_e) {
-                decoded = null;
-            }
-            if (decoded) {
-                userId = decoded.userId; adminId = decoded.adminId; accountType = decoded.type;
-                // Limpa o hash do refresh token no DB para invalidá-lo permanentemente
-                if (userId && accountType === 'user') await userModel.clearRefreshTokenHash(userId);
-                if (adminId && accountType === 'admin') await adminModel.clearAdminRefreshTokenHash(adminId);
+        decoded = jwt.verify(String(token || ''), config.jwt.refreshSecret, {
+            algorithms: ['HS256'],
+            ignoreExpiration: true,
+        });
+    } catch (_e) {
+        return null;
+    }
+    const sessaoDeUsuario = await userModel.verifyRefreshTokenHash(decoded.userId, token).catch(() => false);
+    if (sessaoDeUsuario) {
+        await userModel.clearRefreshTokenHash(decoded.userId);
+        return { tipo: 'user', id: decoded.userId };
+    }
+    const sessaoDeAdmin = await adminModel.verifyAdminRefreshTokenHash(decoded.adminId, token).catch(() => false);
+    if (sessaoDeAdmin) {
+        await adminModel.clearAdminRefreshTokenHash(decoded.adminId);
+        return { tipo: 'admin', id: decoded.adminId };
+    }
+    return null;
+}
 
-                // REMOVIDO: Tentativa de adicionar à blacklist Redis
-                // if (decoded.jti && decoded.exp) { ... blacklistToken ... }
-                logger.info(`[Auth] Logout - Hash RT limpo para ${accountType || 'unknown'} ID ${userId || adminId || 'N/A'}. IP: ${req.ip}`);
-            }
+const logout = async (req, res, _next) => {
+    try {
+        const encerrada = await encerrarSessaoDoRefreshToken(req.cookies?.refreshToken);
+        if (encerrada) {
+            logger.info(`[Auth] Logout - sessão encerrada para ${encerrada.tipo} ID ${Number(encerrada.id)}.`);
         }
-    } catch (error) { 
+    } catch (error) {
         logger.warn("Erro durante limpeza hash no logout (ignorado):", error.message); 
     }
     finally {

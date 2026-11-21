@@ -2,6 +2,7 @@
 // Arquivo principal do roteador da API. Agrega e monta todas as rotas.
 
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const router = express.Router(); // Cria instância do roteador
 
 // Importa os módulos de rota específicos
@@ -30,6 +31,19 @@ const apiV2Routes = require('./v2'); // Rotas da API v2
 // --- Montagem das Rotas com Prefixos ---
 
 // Rotas de Autenticação (login, register, refresh, reset, logout)
+// Limite geral por IP para toda a API (as rotas sensíveis têm limites
+// próprios, mais restritos). Protege as consultas ao banco feitas pela
+// autenticação e pelas rotas autenticadas contra abuso automatizado.
+// Requer `trust proxy` correto (TRUST_PROXY) para enxergar o IP real.
+const apiGeralLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: parseInt(process.env.API_RATE_LIMIT_PER_MIN || '300', 10),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: 'Muitas requisições. Aguarde um minuto e tente de novo.' },
+});
+router.use(apiGeralLimiter);
+
 router.use('/auth', authRoutes);
 
 // Rotas do Usuário (perfil) - Protegidas internamente com protectUser
