@@ -36,6 +36,8 @@ const PG = {
     database: process.env.PG_DATABASE,
     ssl: false,
     connectionTimeoutMillis: 3000,
+    // Mesma sessão UTC do app (utils/dbUtils.js): timestamps comparáveis.
+    options: '-c TimeZone=UTC',
 };
 
 let dbAvailable = false;
@@ -161,11 +163,31 @@ describe('Fluxo de autenticação do usuário', () => {
         expect(refresh.status).toBe(200);
         expect(refresh.body.accessToken).toBeTruthy();
 
-        // Logout limpa o refresh token
-        const logout = await request(app)
+        const cookieAtual = (refresh.headers['set-cookie'] || [])
+            .find((c) => c.startsWith('refreshToken='));
+        expect(cookieAtual).toBeTruthy();
+
+        // Logout com o token ANTIGO (já rotacionado) não derruba a sessão atual
+        const logoutAntigo = await request(app)
             .post('/api/auth/logout')
             .set('Cookie', refreshCookie.split(';')[0]);
+        expect(logoutAntigo.status).toBe(200);
+        const aindaValida = await request(app)
+            .post('/api/auth/refresh-token')
+            .set('Cookie', cookieAtual.split(';')[0]);
+        expect(aindaValida.status).toBe(200);
+
+        // Logout com o token atual encerra a sessão
+        const cookieDepois = (aindaValida.headers['set-cookie'] || [])
+            .find((c) => c.startsWith('refreshToken=')) || cookieAtual;
+        const logout = await request(app)
+            .post('/api/auth/logout')
+            .set('Cookie', cookieDepois.split(';')[0]);
         expect(logout.status).toBe(200);
+        const depoisDoLogout = await request(app)
+            .post('/api/auth/refresh-token')
+            .set('Cookie', cookieDepois.split(';')[0]);
+        expect(depoisDoLogout.status).toBe(401);
     });
 
     test('refresh sem cookie → 401', async () => {

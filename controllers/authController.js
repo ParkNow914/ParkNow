@@ -24,7 +24,7 @@ const _db = require('../config/db'); // Para queries diretas
 // Import desabilitado pois Redis foi removido
 
 
-const BCRYPT_SALT_ROUNDS = 10; // Custo para hash do refresh token
+// Refresh tokens são guardados como SHA-256 (utils/tokenUtils.hashRefreshToken).
 // Opções base para cookie, maxAge será adicionado dinamicamente
 const _refreshTokenCookieOptions = { ...config.cookieProps };
 const clearTokenCookieOptions = { ...config.cookieProps }; // Opções para limpar
@@ -119,7 +119,7 @@ const loginUser = async (req, res, next) => {
         const payload = { userId: user.id, type: 'user' };
         const accessToken = jwtUtils.generateAccessToken(payload);
         const refreshToken = jwtUtils.generateRefreshToken(payload);
-        const refreshTokenHash = await bcrypt.hash(refreshToken, BCRYPT_SALT_ROUNDS); // Hash do refresh
+        const refreshTokenHash = tokenUtils.hashRefreshToken(refreshToken); // SHA-256 (bcrypt truncava em 72 bytes)
         await userModel.saveRefreshTokenHash(user.id, refreshTokenHash); // Salva hash no DB
 
         setRefreshTokenCookie(res, refreshToken); // Seta o cookie httpOnly
@@ -188,7 +188,7 @@ const refreshToken = async (req, res, next) => {
         const newRefreshToken = jwtUtils.generateRefreshToken(payload);
         
         // Salva o novo hash do refresh token no banco de dados
-        const refreshTokenHash = await bcrypt.hash(newRefreshToken, BCRYPT_SALT_ROUNDS);
+        const refreshTokenHash = tokenUtils.hashRefreshToken(newRefreshToken);
         
         if (payload.type === 'user') {
             await userModel.saveRefreshTokenHash(payload.userId, refreshTokenHash);
@@ -209,25 +209,44 @@ const refreshToken = async (req, res, next) => {
     }
 };
 
-const logout = async (req, res, _next) => {
-    const requestRefreshToken = req.cookies?.refreshToken;
-    let userId = null; let adminId = null; let accountType = null;
+/**
+ * Encerra a sessão dona deste refresh token. Só age se a assinatura for
+ * válida (expirado é aceito, para permitir logout de sessão vencida) E se o
+ * token for o da sessão ATUAL, conferido pelo hash salvo no banco. Assim nem
+ * um token forjado (antes bastava jwt.decode) nem um token antigo/roubado
+ * derrubam a sessão de ninguém.
+ * @returns {Promise<{tipo: string, id: number}|null>}
+ */
+async function encerrarSessaoDoRefreshToken(token) {
+    let decoded;
     try {
-        if (requestRefreshToken) {
-            // Decodifica mesmo se expirado para pegar o ID
-            const decoded = jwtUtils.verifyRefreshToken(requestRefreshToken) || jwt.decode(requestRefreshToken);
-            if (decoded) {
-                userId = decoded.userId; adminId = decoded.adminId; accountType = decoded.type;
-                // Limpa o hash do refresh token no DB para invalidá-lo permanentemente
-                if (userId && accountType === 'user') await userModel.clearRefreshTokenHash(userId);
-                if (adminId && accountType === 'admin') await adminModel.clearAdminRefreshTokenHash(adminId);
+        decoded = jwt.verify(String(token || ''), config.jwt.refreshSecret, {
+            algorithms: ['HS256'],
+            ignoreExpiration: true,
+        });
+    } catch (_e) {
+        return null;
+    }
+    const sessaoDeUsuario = await userModel.verifyRefreshTokenHash(decoded.userId, token).catch(() => false);
+    if (sessaoDeUsuario) {
+        await userModel.clearRefreshTokenHash(decoded.userId);
+        return { tipo: 'user', id: decoded.userId };
+    }
+    const sessaoDeAdmin = await adminModel.verifyAdminRefreshTokenHash(decoded.adminId, token).catch(() => false);
+    if (sessaoDeAdmin) {
+        await adminModel.clearAdminRefreshTokenHash(decoded.adminId);
+        return { tipo: 'admin', id: decoded.adminId };
+    }
+    return null;
+}
 
-                // REMOVIDO: Tentativa de adicionar à blacklist Redis
-                // if (decoded.jti && decoded.exp) { ... blacklistToken ... }
-                logger.info(`[Auth] Logout - Hash RT limpo para ${accountType || 'unknown'} ID ${userId || adminId || 'N/A'}. IP: ${req.ip}`);
-            }
+const logout = async (req, res, _next) => {
+    try {
+        const encerrada = await encerrarSessaoDoRefreshToken(req.cookies?.refreshToken);
+        if (encerrada) {
+            logger.info(`[Auth] Logout - sessão encerrada para ${encerrada.tipo} ID ${Number(encerrada.id)}.`);
         }
-    } catch (error) { 
+    } catch (error) {
         logger.warn("Erro durante limpeza hash no logout (ignorado):", error.message); 
     }
     finally {
@@ -373,11 +392,15 @@ const registerAdmin = async (req, res, next) => {
         const approvalToken = crypto.randomBytes(32).toString('hex');
         const storageKey = `parceria:${approvalToken}`;
         
+        // A senha NUNCA é guardada em claro: o hash (bcrypt, mesmo formato do
+        // login de admin) é gerado agora e usado direto na aprovação.
+        const senhaHash = await bcrypt.hash(senha, 12);
+
         // Preparar dados completos para aprovação
         const solicitacaoData = {
             nome,
             email,
-            senha, // Será hasheada na aprovação
+            senha_hash: senhaHash,
             cnpj,
             telefone,
             nomeEstacionamento,
@@ -639,7 +662,7 @@ const loginAdmin = async (req, res, next) => {
         const payload = { adminId: admin.id, type: 'admin' };
         const accessToken = jwtUtils.generateAccessToken(payload);
         const refreshToken = jwtUtils.generateRefreshToken(payload);
-        const refreshTokenHash = await bcrypt.hash(refreshToken, BCRYPT_SALT_ROUNDS);
+        const refreshTokenHash = tokenUtils.hashRefreshToken(refreshToken);
         
         // Atualiza o hash do refresh token no banco de dados
         await adminModel.saveAdminRefreshTokenHash(admin.id, refreshTokenHash);
