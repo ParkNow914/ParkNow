@@ -553,7 +553,7 @@ const estenderReserva = async (req, res, next) => {
             await client.query('COMMIT');
             const reservaAtualizada = await reservaModel.findReservaById(reservaId, client);
             socketService.emitAtualizacaoReserva(reservaAtualizada);
-            logger.info(`Reserva ${reservaId} estendida por ${duracao_adicional_minutos} min sem custo extra. U:${usuario_id}`);
+            logger.info(`Reserva ${Number(reservaId)} estendida por ${Number(duracao_adicional_minutos)} min sem custo extra. U:${Number(usuario_id)}`);
             return res.json({ status: 'success', message: 'Reserva estendida sem custo adicional.', reserva: reservaAtualizada });
         }
 
@@ -587,7 +587,7 @@ const estenderReserva = async (req, res, next) => {
 
         await client.query('COMMIT');
 
-        logger.info(`Extensão solicitada: reserva ${reservaId}, +${duracao_adicional_minutos} min, pagamento ${pagamentoId}. U:${usuario_id}`);
+        logger.info(`Extensão solicitada: reserva ${Number(reservaId)}, +${Number(duracao_adicional_minutos)} min, pagamento ${Number(pagamentoId)}. U:${Number(usuario_id)}`);
         res.status(202).json({
             status: 'pending_payment',
             message: 'Pague o PIX do tempo extra e envie o comprovante. A extensão vale após a confirmação.',
